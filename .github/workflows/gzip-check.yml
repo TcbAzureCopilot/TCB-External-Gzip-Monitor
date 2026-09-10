@@ -1,11 +1,12 @@
 name: TCB External GZIP Check
 
 on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
   repository_dispatch:
     types:
       - gzip_check
-
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,6 +19,7 @@ jobs:
 
     steps:
       - name: Check GZIP response headers
+        id: check
         shell: bash
         run: |
           SCRIPTS_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB/scripts.c35ae60f5ef0a4dfe193.js"
@@ -30,157 +32,4 @@ jobs:
           check_resource() {
             RESOURCE_NAME="$1"
             RESOURCE_URL="$2"
-            HEADERS_FILE="$(mktemp)"
-
-            CHECK_RESULT="unknown"
-            CHECK_HTTP_STATUS="unavailable"
-            CHECK_CONTENT_ENCODING="not found"
-
-            echo "========================================"
-            echo "Resource: ${RESOURCE_NAME}"
-            echo "URL: ${RESOURCE_URL}"
-
-            CHECK_HTTP_STATUS="$(
-              curl \
-                --silent \
-                --show-error \
-                --location \
-                --connect-timeout 15 \
-                --max-time 30 \
-                --retry 2 \
-                --retry-delay 5 \
-                --retry-all-errors \
-                --header "Accept-Encoding: gzip" \
-                --dump-header "${HEADERS_FILE}" \
-                --output /dev/null \
-                --write-out "%{http_code}" \
-                "${RESOURCE_URL}"
-            )"
-
-            CURL_EXIT_CODE=$?
-
-            if [ "${CURL_EXIT_CODE}" -ne 0 ]; then
-              echo "HTTP status: unavailable"
-              echo "Content-Encoding: unavailable"
-              echo "Result: UNKNOWN"
-              rm -f "${HEADERS_FILE}"
-              return
-            fi
-
-            CHECK_CONTENT_ENCODING="$(
-              awk '
-                BEGIN {
-                  IGNORECASE = 1
-                  result = ""
-                }
-
-                /^Content-Encoding:/ {
-                  value = $0
-                  sub(/^[^:]*:[[:space:]]*/, "", value)
-                  gsub(/\r/, "", value)
-                  result = value
-                }
-
-                END {
-                  print result
-                }
-              ' "${HEADERS_FILE}"
-            )"
-
-            if [ -z "${CHECK_CONTENT_ENCODING}" ]; then
-              CHECK_CONTENT_ENCODING="not found"
-            fi
-
-            echo "HTTP status: ${CHECK_HTTP_STATUS}"
-            echo "Content-Encoding: ${CHECK_CONTENT_ENCODING}"
-
-            if [ "${CHECK_HTTP_STATUS}" != "200" ]; then
-              CHECK_RESULT="unknown"
-              echo "Result: UNKNOWN"
-              rm -f "${HEADERS_FILE}"
-              return
-            fi
-
-            if printf '%s' "${CHECK_CONTENT_ENCODING}" |
-              grep --ignore-case --quiet "gzip"; then
-              CHECK_RESULT="gzip"
-              echo "Result: GZIP"
-              rm -f "${HEADERS_FILE}"
-              return
-            fi
-
-            if [ "${CHECK_CONTENT_ENCODING}" = "not found" ]; then
-              CHECK_RESULT="not_gzip"
-              echo "Result: NOT_GZIP"
-              rm -f "${HEADERS_FILE}"
-              return
-            fi
-
-            CHECK_RESULT="not_gzip"
-            echo "Result: NOT_GZIP"
-            rm -f "${HEADERS_FILE}"
-          }
-
-          check_resource "scripts.js" "${SCRIPTS_URL}"
-          SCRIPTS_RESULT="${CHECK_RESULT}"
-          SCRIPTS_HTTP_STATUS="${CHECK_HTTP_STATUS}"
-          SCRIPTS_CONTENT_ENCODING="${CHECK_CONTENT_ENCODING}"
-
-          check_resource "vendor.js" "${VENDOR_URL}"
-          VENDOR_RESULT="${CHECK_RESULT}"
-          VENDOR_HTTP_STATUS="${CHECK_HTTP_STATUS}"
-          VENDOR_CONTENT_ENCODING="${CHECK_CONTENT_ENCODING}"
-
-          OVERALL_RESULT="unknown"
-
-          if [ "${SCRIPTS_RESULT}" = "gzip" ] && [ "${VENDOR_RESULT}" = "gzip" ]; then
-            OVERALL_RESULT="normal"
-          elif [ "${SCRIPTS_RESULT}" = "not_gzip" ] || [ "${VENDOR_RESULT}" = "not_gzip" ]; then
-            OVERALL_RESULT="abnormal"
-          else
-            OVERALL_RESULT="unknown"
-          fi
-
-          CHECKED_AT_UTC="$(date -u '+%Y/%m/%d %H:%M:%S')"
-          CHECKED_AT_TAIPEI="$(TZ=Asia/Taipei date '+%Y/%m/%d %H:%M:%S')"
-
-          echo "========================================"
-          echo "scripts=${SCRIPTS_RESULT}"
-          echo "vendor=${VENDOR_RESULT}"
-          echo "overall=${OVERALL_RESULT}"
-          echo "checked_at_taipei=${CHECKED_AT_TAIPEI}"
-
-          {
-            echo "## TCB External GZIP Check"
-            echo
-            echo "### scripts.js"
-            echo
-            echo "- HTTP status: ${SCRIPTS_HTTP_STATUS}"
-            echo "- Content-Encoding: ${SCRIPTS_CONTENT_ENCODING}"
-            echo "- Result: ${SCRIPTS_RESULT}"
-            echo
-            echo "### vendor.js"
-            echo
-            echo "- HTTP status: ${VENDOR_HTTP_STATUS}"
-            echo "- Content-Encoding: ${VENDOR_CONTENT_ENCODING}"
-            echo "- Result: ${VENDOR_RESULT}"
-            echo
-            echo "### Overall"
-            echo
-            echo "- Result: ${OVERALL_RESULT}"
-            echo "- Checked at UTC: ${CHECKED_AT_UTC}"
-            echo "- Checked at Taipei: ${CHECKED_AT_TAIPEI}"
-          } >> "${GITHUB_STEP_SUMMARY}"
-
-          if [ "${OVERALL_RESULT}" = "normal" ]; then
-            echo "GZIP check completed successfully."
-            exit 0
-          fi
-
-          if [ "${OVERALL_RESULT}" = "abnormal" ]; then
-            echo "::error::At least one resource did not return Content-Encoding: gzip."
-            exit 1
-          fi
-
-          echo "::error::The GZIP check could not be completed."
-          exit 2
+            HEADERS_FILE="$(mktemp)
