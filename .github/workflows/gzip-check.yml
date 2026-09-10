@@ -32,4 +32,207 @@ jobs:
           check_resource() {
             RESOURCE_NAME="$1"
             RESOURCE_URL="$2"
-            HEADERS_FILE="$(mktemp)
+            HEADERS_FILE="$(mktemp)"
+
+            CHECK_RESULT="unknown"
+            CHECK_HTTP_STATUS="unavailable"
+            CHECK_CONTENT_ENCODING="not found"
+
+            echo "========================================"
+            echo "Resource: ${RESOURCE_NAME}"
+
+            CHECK_HTTP_STATUS="$(
+              curl \
+                --silent \
+                --show-error \
+                --location \
+                --connect-timeout 15 \
+                --max-time 30 \
+                --retry 2 \
+                --retry-delay 5 \
+                --retry-all-errors \
+                --header "Accept-Encoding: gzip" \
+                --dump-header "${HEADERS_FILE}" \
+                --output /dev/null \
+                --write-out "%{http_code}" \
+                "${RESOURCE_URL}"
+            )"
+
+            CURL_EXIT_CODE=$?
+
+            if [ "${CURL_EXIT_CODE}" -ne 0 ]; then
+              CHECK_HTTP_STATUS="unavailable"
+              echo "Result: UNKNOWN (curl failed)"
+              rm -f "${HEADERS_FILE}"
+              return
+            fi
+
+            CHECK_CONTENT_ENCODING="$(
+              awk '
+                BEGIN { IGNORECASE = 1; result = "" }
+                /^Content-Encoding:/ {
+                  value = $0
+                  sub(/^[^:]*:[[:space:]]*/, "", value)
+                  gsub(/\r/, "", value)
+                  result = value
+                }
+                END { print result }
+              ' "${HEADERS_FILE}"
+            )"
+
+            if [ -z "${CHECK_CONTENT_ENCODING}" ]; then
+              CHECK_CONTENT_ENCODING="not found"
+            fi
+
+            echo "HTTP status: ${CHECK_HTTP_STATUS}"
+            echo "Content-Encoding: ${CHECK_CONTENT_ENCODING}"
+
+            if [ "${CHECK_HTTP_STATUS}" != "200" ]; then
+              CHECK_RESULT="unknown"
+              echo "Result: UNKNOWN"
+              rm -f "${HEADERS_FILE}"
+              return
+            fi
+
+            if printf '%s' "${CHECK_CONTENT_ENCODING}" | grep -iq "gzip"; then
+              CHECK_RESULT="gzip"
+              echo "Result: GZIP"
+            else
+              CHECK_RESULT="not_gzip"
+              echo "Result: NOT_GZIP"
+            fi
+
+            rm -f "${HEADERS_FILE}"
+          }
+
+          check_resource "scripts.js" "${SCRIPTS_URL}"
+          SCRIPTS_RESULT="${CHECK_RESULT}"
+          SCRIPTS_HTTP_STATUS="${CHECK_HTTP_STATUS}"
+          SCRIPTS_ENCODING="${CHECK_CONTENT_ENCODING}"
+
+          check_resource "vendor.js" "${VENDOR_URL}"
+          VENDOR_RESULT="${CHECK_RESULT}"
+          VENDOR_HTTP_STATUS="${CHECK_HTTP_STATUS}"
+          VENDOR_ENCODING="${CHECK_CONTENT_ENCODING}"
+
+          if [ "${SCRIPTS_RESULT}" = "gzip" ] && [ "${VENDOR_RESULT}" = "gzip" ]; then
+            OVERALL_RESULT="normal"
+            OVERALL_TEXT="正常"
+          elif [ "${SCRIPTS_RESULT}" = "not_gzip" ] || [ "${VENDOR_RESULT}" = "not_gzip" ]; then
+            OVERALL_RESULT="abnormal"
+            OVERALL_TEXT="異常"
+          else
+            OVERALL_RESULT="unknown"
+            OVERALL_TEXT="無法完成"
+          fi
+
+          CHECKED_AT_TAIPEI="$(TZ=Asia/Taipei date '+%Y/%m/%d %H:%M:%S')"
+
+          echo "========================================"
+          echo "scripts=${SCRIPTS_RESULT}"
+          echo "vendor=${VENDOR_RESULT}"
+          echo "overall=${OVERALL_RESULT}"
+
+          {
+            echo "scripts_result=${SCRIPTS_RESULT}"
+            echo "vendor_result=${VENDOR_RESULT}"
+            echo "overall_result=${OVERALL_RESULT}"
+            echo "overall_text=${OVERALL_TEXT}"
+            echo "scripts_status=${SCRIPTS_HTTP_STATUS}"
+            echo "vendor_status=${VENDOR_HTTP_STATUS}"
+            echo "scripts_encoding=${SCRIPTS_ENCODING}"
+            echo "vendor_encoding=${VENDOR_ENCODING}"
+            echo "checked_at=${CHECKED_AT_TAIPEI}"
+          } >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "## TCB External GZIP Check"
+            echo
+            echo "| 項目 | HTTP | Content-Encoding | 結果 |"
+            echo "|---|---|---|---|"
+            echo "| scripts.js | ${SCRIPTS_HTTP_STATUS} | ${SCRIPTS_ENCODING} | ${SCRIPTS_RESULT} |"
+            echo "| vendor.js | ${VENDOR_HTTP_STATUS} | ${VENDOR_ENCODING} | ${VENDOR_RESULT} |"
+            echo
+            echo "**整體結果：${OVERALL_TEXT}**"
+            echo
+            echo "檢查時間：台北時間 ${CHECKED_AT_TAIPEI}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Notify Teams
+        if: always()
+        shell: bash
+        env:
+          WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+        run: |
+          OVERALL="${{ steps.check.outputs.overall_result }}"
+          OVERALL_TEXT="${{ steps.check.outputs.overall_text }}"
+          SCRIPTS="${{ steps.check.outputs.scripts_result }}"
+          VENDOR="${{ steps.check.outputs.vendor_result }}"
+          CHECKED_AT="${{ steps.check.outputs.checked_at }}"
+
+          if [ -z "${OVERALL}" ]; then
+            OVERALL="unknown"
+            OVERALL_TEXT="無法完成"
+            SCRIPTS="unknown"
+            VENDOR="unknown"
+            CHECKED_AT="$(TZ=Asia/Taipei date '+%Y/%m/%d %H:%M:%S')"
+          fi
+
+          if [ "${OVERALL}" = "normal" ]; then
+            COLOR="good"
+            TITLE="GZIP 檢核正常"
+          elif [ "${OVERALL}" = "abnormal" ]; then
+            COLOR="attention"
+            TITLE="GZIP 檢核異常"
+          else
+            COLOR="warning"
+            TITLE="GZIP 檢核無法完成"
+          fi
+
+          PAYLOAD=$(cat <<EOF
+          {
+            "type": "message",
+            "attachments": [
+              {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": {
+                  "type": "AdaptiveCard",
+                  "\$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                  "version": "1.4",
+                  "body": [
+                    {
+                      "type": "TextBlock",
+                      "text": "${TITLE}",
+                      "weight": "Bolder",
+                      "size": "Medium",
+                      "color": "${COLOR}"
+                    },
+                    {
+                      "type": "TextBlock",
+                      "text": "合作金庫網路銀行外網 GZIP 檢核（GitHub Actions）",
+                      "wrap": true,
+                      "spacing": "None",
+                      "isSubtle": true
+                    },
+                    {
+                      "type": "FactSet",
+                      "facts": [
+                        { "title": "scripts.js", "value": "${SCRIPTS}" },
+                        { "title": "vendor.js", "value": "${VENDOR}" },
+                        { "title": "整體結果", "value": "${OVERALL_TEXT}" },
+                        { "title": "檢查時間", "value": "台北時間 ${CHECKED_AT}" }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+          EOF
+          )
+
+          curl --silent --show-error \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data "${PAYLOAD}" \
+            "${WEBHOOK_URL}"
