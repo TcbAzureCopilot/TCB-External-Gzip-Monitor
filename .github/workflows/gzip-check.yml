@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           SCRIPTS_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB/scripts.c35ae60f5ef0a4dfe193.js"
-          VENDOR_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB/vendor.f0c647a9892d6312946a.js"
+          VENDOR_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB/vendor.4a3ca8fabb21db9fd8a1.js"
 
           CHECK_RESULT="unknown"
           CHECK_HTTP_STATUS="unavailable"
