@@ -22,8 +22,91 @@ jobs:
         id: check
         shell: bash
         run: |
-          SCRIPTS_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB/scripts.c35ae60f5ef0a4dfe193.js"
-          VENDOR_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB/vendor.4a3ca8fabb21db9fd8a1.js"
+          PAGE_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB/General/Auth/SignIn"
+          BASE_URL="https://cobank.tcb-bank.com.tw/TCB.TWNB.IDV.NEW.WEB"
+
+          SCRIPTS_FILE="not found"
+          VENDOR_FILE="not found"
+          SCRIPTS_URL=""
+          VENDOR_URL=""
+
+          SCRIPTS_RESULT="unknown"
+          VENDOR_RESULT="unknown"
+
+          SCRIPTS_HTTP_STATUS="unavailable"
+          VENDOR_HTTP_STATUS="unavailable"
+
+          SCRIPTS_ENCODING="not found"
+          VENDOR_ENCODING="not found"
+
+          OVERALL_RESULT="unknown"
+          OVERALL_TEXT="無法完成"
+
+          echo "========================================"
+          echo "Reading login page"
+          echo "Page URL: ${PAGE_URL}"
+
+          PAGE_HTML_FILE="$(mktemp)"
+          PAGE_HEADERS_FILE="$(mktemp)"
+
+          PAGE_HTTP_STATUS="$(
+            curl \
+              --silent \
+              --show-error \
+              --location \
+              --compressed \
+              --connect-timeout 15 \
+              --max-time 30 \
+              --retry 2 \
+              --retry-delay 5 \
+              --retry-all-errors \
+              --dump-header "${PAGE_HEADERS_FILE}" \
+              --output "${PAGE_HTML_FILE}" \
+              --write-out "%{http_code}" \
+              "${PAGE_URL}"
+          )"
+
+          PAGE_CURL_EXIT_CODE=$?
+
+          echo "Login page curl exit code: ${PAGE_CURL_EXIT_CODE}"
+          echo "Login page HTTP status: ${PAGE_HTTP_STATUS}"
+
+          if [ "${PAGE_CURL_EXIT_CODE}" -eq 0 ] && [ "${PAGE_HTTP_STATUS}" = "200" ]; then
+            SCRIPTS_FILE="$(
+              grep -oE 'scripts\.[A-Za-z0-9_-]+\.js' "${PAGE_HTML_FILE}" \
+                | head -n 1 \
+                || true
+            )"
+
+            VENDOR_FILE="$(
+              grep -oE 'vendor\.[A-Za-z0-9_-]+\.js' "${PAGE_HTML_FILE}" \
+                | head -n 1 \
+                || true
+            )"
+
+            if [ -n "${SCRIPTS_FILE}" ]; then
+              SCRIPTS_URL="${BASE_URL}/${SCRIPTS_FILE}"
+              echo "Detected scripts file: ${SCRIPTS_FILE}"
+              echo "Detected scripts URL: ${SCRIPTS_URL}"
+            else
+              SCRIPTS_FILE="not found"
+              echo "::warning::Unable to find scripts.*.js in the login page."
+            fi
+
+            if [ -n "${VENDOR_FILE}" ]; then
+              VENDOR_URL="${BASE_URL}/${VENDOR_FILE}"
+              echo "Detected vendor file: ${VENDOR_FILE}"
+              echo "Detected vendor URL: ${VENDOR_URL}"
+            else
+              VENDOR_FILE="not found"
+              echo "::warning::Unable to find vendor.*.js in the login page."
+            fi
+          else
+            echo "::warning::Unable to read the login page."
+          fi
+
+          rm -f "${PAGE_HTML_FILE}"
+          rm -f "${PAGE_HEADERS_FILE}"
 
           CHECK_RESULT="unknown"
           CHECK_HTTP_STATUS="unavailable"
@@ -40,6 +123,13 @@ jobs:
 
             echo "========================================"
             echo "Resource: ${RESOURCE_NAME}"
+            echo "URL: ${RESOURCE_URL}"
+
+            if [ -z "${RESOURCE_URL}" ]; then
+              echo "Result: UNKNOWN (resource URL not found)"
+              rm -f "${HEADERS_FILE}"
+              return
+            fi
 
             CHECK_HTTP_STATUS="$(
               curl \
@@ -69,14 +159,21 @@ jobs:
 
             CHECK_CONTENT_ENCODING="$(
               awk '
-                BEGIN { IGNORECASE = 1; result = "" }
+                BEGIN {
+                  IGNORECASE = 1
+                  result = ""
+                }
+
                 /^Content-Encoding:/ {
                   value = $0
                   sub(/^[^:]*:[[:space:]]*/, "", value)
                   gsub(/\r/, "", value)
                   result = value
                 }
-                END { print result }
+
+                END {
+                  print result
+                }
               ' "${HEADERS_FILE}"
             )"
 
@@ -105,12 +202,14 @@ jobs:
             rm -f "${HEADERS_FILE}"
           }
 
-          check_resource "scripts.js" "${SCRIPTS_URL}"
+          check_resource "${SCRIPTS_FILE}" "${SCRIPTS_URL}"
+
           SCRIPTS_RESULT="${CHECK_RESULT}"
           SCRIPTS_HTTP_STATUS="${CHECK_HTTP_STATUS}"
           SCRIPTS_ENCODING="${CHECK_CONTENT_ENCODING}"
 
-          check_resource "vendor.js" "${VENDOR_URL}"
+          check_resource "${VENDOR_FILE}" "${VENDOR_URL}"
+
           VENDOR_RESULT="${CHECK_RESULT}"
           VENDOR_HTTP_STATUS="${CHECK_HTTP_STATUS}"
           VENDOR_ENCODING="${CHECK_CONTENT_ENCODING}"
@@ -129,11 +228,21 @@ jobs:
           CHECKED_AT_TAIPEI="$(TZ=Asia/Taipei date '+%Y/%m/%d %H:%M:%S')"
 
           echo "========================================"
-          echo "scripts=${SCRIPTS_RESULT}"
-          echo "vendor=${VENDOR_RESULT}"
+          echo "scripts_file=${SCRIPTS_FILE}"
+          echo "scripts_result=${SCRIPTS_RESULT}"
+          echo "scripts_status=${SCRIPTS_HTTP_STATUS}"
+          echo "scripts_encoding=${SCRIPTS_ENCODING}"
+          echo
+          echo "vendor_file=${VENDOR_FILE}"
+          echo "vendor_result=${VENDOR_RESULT}"
+          echo "vendor_status=${VENDOR_HTTP_STATUS}"
+          echo "vendor_encoding=${VENDOR_ENCODING}"
+          echo
           echo "overall=${OVERALL_RESULT}"
 
           {
+            echo "scripts_file=${SCRIPTS_FILE}"
+            echo "vendor_file=${VENDOR_FILE}"
             echo "scripts_result=${SCRIPTS_RESULT}"
             echo "vendor_result=${VENDOR_RESULT}"
             echo "overall_result=${OVERALL_RESULT}"
@@ -148,10 +257,12 @@ jobs:
           {
             echo "## TCB External GZIP Check"
             echo
-            echo "| 項目 | HTTP | Content-Encoding | 結果 |"
-            echo "|---|---|---|---|"
-            echo "| scripts.js | ${SCRIPTS_HTTP_STATUS} | ${SCRIPTS_ENCODING} | ${SCRIPTS_RESULT} |"
-            echo "| vendor.js | ${VENDOR_HTTP_STATUS} | ${VENDOR_ENCODING} | ${VENDOR_RESULT} |"
+            echo "檢查頁面：${PAGE_URL}"
+            echo
+            echo "| 項目 | 實際檔名 | HTTP | Content-Encoding | 結果 |"
+            echo "|---|---|---|---|---|"
+            echo "| scripts.js | ${SCRIPTS_FILE} | ${SCRIPTS_HTTP_STATUS} | ${SCRIPTS_ENCODING} | ${SCRIPTS_RESULT} |"
+            echo "| vendor.js | ${VENDOR_FILE} | ${VENDOR_HTTP_STATUS} | ${VENDOR_ENCODING} | ${VENDOR_RESULT} |"
             echo
             echo "**整體結果：${OVERALL_TEXT}**"
             echo
@@ -163,18 +274,34 @@ jobs:
         shell: bash
         env:
           WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          OVERALL: ${{ steps.check.outputs.overall_result }}
+          OVERALL_TEXT: ${{ steps.check.outputs.overall_text }}
+          SCRIPTS_FILE: ${{ steps.check.outputs.scripts_file }}
+          VENDOR_FILE: ${{ steps.check.outputs.vendor_file }}
+          SCRIPTS_RESULT: ${{ steps.check.outputs.scripts_result }}
+          VENDOR_RESULT: ${{ steps.check.outputs.vendor_result }}
+          SCRIPTS_STATUS: ${{ steps.check.outputs.scripts_status }}
+          VENDOR_STATUS: ${{ steps.check.outputs.vendor_status }}
+          SCRIPTS_ENCODING: ${{ steps.check.outputs.scripts_encoding }}
+          VENDOR_ENCODING: ${{ steps.check.outputs.vendor_encoding }}
+          CHECKED_AT: ${{ steps.check.outputs.checked_at }}
         run: |
-          OVERALL="${{ steps.check.outputs.overall_result }}"
-          OVERALL_TEXT="${{ steps.check.outputs.overall_text }}"
-          SCRIPTS="${{ steps.check.outputs.scripts_result }}"
-          VENDOR="${{ steps.check.outputs.vendor_result }}"
-          CHECKED_AT="${{ steps.check.outputs.checked_at }}"
-
           if [ -z "${OVERALL}" ]; then
             OVERALL="unknown"
             OVERALL_TEXT="無法完成"
-            SCRIPTS="unknown"
-            VENDOR="unknown"
+
+            SCRIPTS_FILE="not found"
+            VENDOR_FILE="not found"
+
+            SCRIPTS_RESULT="unknown"
+            VENDOR_RESULT="unknown"
+
+            SCRIPTS_STATUS="unavailable"
+            VENDOR_STATUS="unavailable"
+
+            SCRIPTS_ENCODING="not found"
+            VENDOR_ENCODING="not found"
+
             CHECKED_AT="$(TZ=Asia/Taipei date '+%Y/%m/%d %H:%M:%S')"
           fi
 
@@ -187,6 +314,11 @@ jobs:
           else
             COLOR="warning"
             TITLE="GZIP 檢核無法完成"
+          fi
+
+          if [ -z "${WEBHOOK_URL}" ]; then
+            echo "::error::TEAMS_WEBHOOK_URL secret is not configured."
+            exit 1
           fi
 
           PAYLOAD=$(cat <<EOF
@@ -217,10 +349,46 @@ jobs:
                     {
                       "type": "FactSet",
                       "facts": [
-                        { "title": "scripts.js", "value": "${SCRIPTS}" },
-                        { "title": "vendor.js", "value": "${VENDOR}" },
-                        { "title": "整體結果", "value": "${OVERALL_TEXT}" },
-                        { "title": "檢查時間", "value": "台北時間 ${CHECKED_AT}" }
+                        {
+                          "title": "scripts.js",
+                          "value": "${SCRIPTS_RESULT}"
+                        },
+                        {
+                          "title": "scripts 檔名",
+                          "value": "${SCRIPTS_FILE}"
+                        },
+                        {
+                          "title": "scripts HTTP",
+                          "value": "${SCRIPTS_STATUS}"
+                        },
+                        {
+                          "title": "scripts Encoding",
+                          "value": "${SCRIPTS_ENCODING}"
+                        },
+                        {
+                          "title": "vendor.js",
+                          "value": "${VENDOR_RESULT}"
+                        },
+                        {
+                          "title": "vendor 檔名",
+                          "value": "${VENDOR_FILE}"
+                        },
+                        {
+                          "title": "vendor HTTP",
+                          "value": "${VENDOR_STATUS}"
+                        },
+                        {
+                          "title": "vendor Encoding",
+                          "value": "${VENDOR_ENCODING}"
+                        },
+                        {
+                          "title": "整體結果",
+                          "value": "${OVERALL_TEXT}"
+                        },
+                        {
+                          "title": "檢查時間",
+                          "value": "台北時間 ${CHECKED_AT}"
+                        }
                       ]
                     }
                   ]
@@ -231,7 +399,10 @@ jobs:
           EOF
           )
 
-          curl --silent --show-error \
+          curl \
+            --silent \
+            --show-error \
+            --fail-with-body \
             --request POST \
             --header "Content-Type: application/json" \
             --data "${PAYLOAD}" \
